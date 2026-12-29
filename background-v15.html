@@ -35,7 +35,7 @@
     </div>
     <p class="small" id="bgError" role="alert" style="color:#a32620"></p>
     <hr/>
-    <div class="chip">Mode: UPCOMING EVENT auto-follows KEY ACTION (+30px)</div>
+    <div class="chip">Kéo tiêu đề UPCOMING EVENTS để di chuyển cả cụm.</div>
 
     <h2>Nội dung</h2>
     <label for="monthText">Month</label>
@@ -76,6 +76,7 @@ TET HOLIDAY</textarea>
   <section class="canvasWrap">
     <div>
       <div class="toolbar">
+        <button id="undoEdit" title="Ctrl+Z / ⌘Z" disabled>↶ Hoàn tác</button>
         <button class="primary" id="exportPng">Xuất PNG</button>
         <button id="exportJpg">Xuất JPG</button>
         <span class="pill">1920 × 1080</span>
@@ -273,7 +274,7 @@ function drawIcon(kind,x,y,size){
 }
 function syncEventBelowActions(){
   const actionBottom=(bounds.actions?bounds.actions.y+bounds.actions.h:state.actionsCfg.y);
-  state.fixed.eventHeadY=Math.round(actionBottom+EVENT_BLOCK_GAP);
+  state.fixed.eventHeadY=state.upcomingY ?? Math.round(actionBottom+EVENT_BLOCK_GAP);
   state.fixed.eventY=Math.round(state.fixed.eventHeadY+EVENT_TITLE_TO_ITEMS_GAP);
 }
 
@@ -325,32 +326,155 @@ function renderUpcoming(){
     lines.forEach((ln,i)=>{ const offset=(i-(lines.length-1)/2)*f.eventLine; ctx.fillText(ln, textX, cy+offset); maxW=Math.max(maxW, ctx.measureText(ln).width); });
     y += h + f.eventGap;
   });
-  bounds.events={x:f.eventHeadX,y:f.eventHeadY,w:Math.max(f.eventW,maxW+(f.eventTextX-f.eventHeadX)),h:Math.max(0,y-f.eventHeadY)};
+  bounds.events={x:f.eventHeadX,y:f.eventHeadY,w:Math.max(f.eventW,maxW+(f.eventTextX-f.eventHeadX)),h:state.events.length?y-f.eventHeadY-f.eventGap:f.eventHeadSize};
 }
 function selectionBox(){
   const b=bounds[selected]; if(!b) return; ctx.save(); ctx.strokeStyle='#18a058'; ctx.lineWidth=2; ctx.setLineDash([10,6]); ctx.strokeRect(b.x-8,b.y-8,b.w+16,b.h+16); ctx.fillStyle='#18a058'; [[b.x-8,b.y-8],[b.x+b.w+8,b.y-8],[b.x-8,b.y+b.h+8],[b.x+b.w+8,b.y+b.h+8]].forEach(([x,y])=>ctx.fillRect(x-4,y-4,8,8)); ctx.restore();
 }
 function draw(){
-  if(!bg.complete||!bg.naturalWidth) return; hitRows=[]; ctx.clearRect(0,0,1920,1080); paintBackground(); renderKeyAction(); renderMonth(); renderActions(); syncEventBelowActions(); renderUpcoming(); selectionBox();
+  if(!bg.complete||!bg.naturalWidth) return; hitRows=[]; ctx.clearRect(0,0,1920,1080); paintBackground(); renderKeyAction(); renderMonth(); renderActions(); syncEventBelowActions(); renderUpcoming(); selectionBox(); syncPosition(); trackEdit();
 }
-function select(name){ if(name==='events') name='actions'; selected=name; document.querySelectorAll('.selBtn').forEach(b=>b.classList.remove('active')); if(name==='actions') $('selActions').classList.add('active'); else $('selMonth').classList.add('active'); $('pickInfo').textContent='Đang chọn: '+(name==='actions'?'Action block':'Month'); $('propsTitle').textContent=(name==='actions'?'Action block':'Month'); renderProps(); draw(); }
+
+const undoStack=[];
+let lastEdit=null, groupControl=null, restoring=false;
+function snapshot(){
+  const model=structuredClone(state);
+  for(const k of ['eventHeadY','eventY','arrowX','arrowY'])delete model.fixed[k];
+  delete model.monthCfg.x;delete model.monthCfg.centerY;
+  return {json:JSON.stringify(model),pic:customBg,info:$('bgInfo').textContent,fit:$('bgFit').value,pan:$('bgPan').value};
+}
+let activeInput=null;
+document.addEventListener('input',e=>{activeInput=e.target},true);
+document.addEventListener('input',()=>{activeInput=null});
+function trackEdit(){
+  if(restoring||dragging)return;
+  const now=snapshot(),old=lastEdit;
+  if(old&&old.json===now.json&&old.pic===now.pic&&old.fit===now.fit&&old.pan===now.pan)return;
+  const control=activeInput;
+  if(old&&(!control||control!==groupControl)){
+    undoStack.push(old);
+    if(undoStack.length>50)undoStack.shift();
+  }
+  groupControl=control;
+  lastEdit=now;
+  $('undoEdit').disabled=!undoStack.length;
+}
+document.addEventListener('change',()=>groupControl=null,true);
+document.addEventListener('focusout',()=>groupControl=null,true);
+function undoEdit(){
+  if(dragging||!undoStack.length||$('chooseBg').disabled||document.querySelector('dialog[open]'))return;
+  restoring=true;
+  const prev=undoStack.pop();
+  state=JSON.parse(prev.json);
+  customBg=prev.pic;
+  $('bgFit').value=prev.fit;
+  $('bgPan').value=prev.pan;
+  $('bgInfo').textContent=prev.info;
+  $('bgError').textContent='';
+  $('monthText').value=state.month;
+  syncLists();updateBackground();select(selected);
+  groupControl=null; lastEdit=snapshot();restoring=false;
+  $('undoEdit').disabled=!undoStack.length;
+  $('status').textContent='Đã hoàn tác thay đổi gần nhất.';
+}
+$('undoEdit').onclick=undoEdit;
+document.addEventListener('keydown',e=>{
+  if(e.key.toLowerCase()!=='z'||!(e.ctrlKey||e.metaKey)||e.shiftKey||e.altKey||e.target.matches('textarea,input[type=text],input:not([type]),[contenteditable]')||document.querySelector('dialog[open]'))return;
+  e.preventDefault();undoEdit();
+});
+function select(name){
+  selected=name;
+  const [id,label]={actions:['selActions','Action block'],events:['selEvents','Upcoming block'],month:['selMonth','Month']}[name];
+  document.querySelectorAll('.selBtn').forEach(b=>b.classList.toggle('active',b.id===id));
+  $('pickInfo').textContent='Đang chọn: '+label;
+  $('propsTitle').textContent=label;
+  renderProps();draw();
+}
 function makeNumber(label,key,min,max,step,obj){const wrap=document.createElement('div');wrap.className='control';const top=document.createElement('div');top.className='controlTop';const lab=document.createElement('label');lab.textContent=label+' (px)';const inp=document.createElement('input'),range=document.createElement('input');inp.type='number';range.type='range';for(const el of [inp,range]){el.min=min;el.max=max;el.step=step;el.value=obj[key]??0;el.setAttribute('aria-label',label);el.oninput=()=>{if(el.value==='')return;const v=Math.max(min,Math.min(max,+el.value));obj[key]=v;if(el===inp)range.value=v;else inp.value=v;draw();};}inp.onchange=()=>{inp.value=obj[key]};top.append(lab,inp);wrap.append(top,range);return wrap;}
-function renderProps(){ const root=$('props'); root.replaceChildren(); const panel=document.createElement('div'); const title=document.createElement('h2');title.textContent='Position Y — UPCOMING EVENT bám theo KEY ACTION';panel.append(title); for(const [label,key] of [['KEY ACTION — toàn cụm','keyY']]){const proxy={};Object.defineProperty(proxy,'y',{get:()=>state.fixed[key],set:v=>{const d=v-state.fixed[key];state.fixed[key]=v;if(key==='keyY'){state.monthCfg.y+=d;state.actionsCfg.y+=d;}else{state.fixed.eventY+=d;}}});panel.append(makeNumber(label,'y',0,950,1,proxy));}const note=document.createElement('p'); note.className='small'; note.textContent='UPCOMING EVENT luôn nằm dưới KEY ACTION 30px và tự follow theo chiều dọc.'; root.append(panel,note); if(selected==='month'){ const cfg=state.monthCfg; const grid=document.createElement('div'); grid.className='row'; grid.append(makeNumber('Khoảng KEY ACTION → mũi tên','keyGap',0,100,1,cfg), makeNumber('Khoảng mũi tên → tháng','arrowGap',0,100,1,cfg), makeNumber('Font size','size',15,65,1,cfg), makeNumber('Letter spacing','letter',-2,10,0.5,cfg), makeNumber('KEY ACTION font size','keySize',15,65,1,state.fixed), makeNumber('KEY ACTION letter spacing','keyLetter',0,10,0.5,state.fixed)); root.append(grid); } else if(selected==='actions'){ const cfg=state.actionsCfg; const grid=document.createElement('div'); grid.className='row'; [['X','x',0,1800,1],['Width','w',150,1200,1],['Font size','size',10,100,1],['Line height','line',10,150,1],['Item gap','itemGap',0,100,1],['Letter spacing','letter',-2,10,1],['Icon size','iconSize',10,120,1],['Icon gap','iconGap',0,100,1]].forEach(args=>grid.append(makeNumber(...args,cfg))); root.append(grid); } else { const cfg=state.fixed; const grid=document.createElement('div'); grid.className='row'; [['Heading X','eventHeadX',0,1800,1],['Heading size','eventHeadSize',10,100,1],['Heading spacing','eventHeadLetter',0,10,1],['Items X','eventX',0,1800,1],['Width','eventW',100,1200,1],['Font size','eventSize',10,100,1],['Line height','eventLine',10,100,1],['Letter spacing','eventLetter',-2,10,0.5],['Item gap','eventGap',0,100,1],['Bar width','eventBarW',2,30,1],['Bar height','eventBarH',10,80,1],['Text X','eventTextX',0,1800,1]].forEach(args=>grid.append(makeNumber(...args,cfg))); root.append(grid); } }
+function renderProps(){ const root=$('props'); root.replaceChildren(); const panel=document.createElement('div'); const title=document.createElement('h2');
+title.textContent='Vị trí theo chiều dọc';
+panel.append(title);
+if(selected==='events'){
+  const pos={get y(){return state.fixed.eventHeadY},set y(v){state.upcomingY=v}};
+  panel.append(makeNumber('UPCOMING — toàn cụm','y',0,eventLimit(),1,pos));
+  const auto=document.createElement('button');
+  auto.id='autoUpcoming';
+  auto.textContent='Tự động cách Key Action 30 px';
+  auto.onclick=()=>{delete state.upcomingY;draw();renderProps()};
+  panel.append(auto);
+}else{
+  const pos={get y(){return state.fixed.keyY},set y(v){const d=v-state.fixed.keyY;state.fixed.keyY=v;state.monthCfg.y+=d;state.actionsCfg.y+=d}};
+  panel.append(makeNumber('KEY ACTION — toàn cụm','y',0,950,1,pos));
+}
+const note=document.createElement('p');note.className='small';note.id='positionHint';
+root.append(panel,note);syncPosition();
+if(selected==='month'){ const cfg=state.monthCfg; const grid=document.createElement('div'); grid.className='row'; grid.append(makeNumber('Khoảng KEY ACTION → mũi tên','keyGap',0,100,1,cfg), makeNumber('Khoảng mũi tên → tháng','arrowGap',0,100,1,cfg), makeNumber('Font size','size',15,65,1,cfg), makeNumber('Letter spacing','letter',-2,10,0.5,cfg), makeNumber('KEY ACTION font size','keySize',15,65,1,state.fixed), makeNumber('KEY ACTION letter spacing','keyLetter',0,10,0.5,state.fixed)); root.append(grid); } else if(selected==='actions'){ const cfg=state.actionsCfg; const grid=document.createElement('div'); grid.className='row'; [['X','x',0,1800,1],['Width','w',150,1200,1],['Font size','size',10,100,1],['Line height','line',10,150,1],['Item gap','itemGap',0,100,1],['Letter spacing','letter',-2,10,1],['Icon size','iconSize',10,120,1],['Icon gap','iconGap',0,100,1]].forEach(args=>grid.append(makeNumber(...args,cfg))); root.append(grid); } else { const cfg=state.fixed; const grid=document.createElement('div'); grid.className='row'; [['Heading X','eventHeadX',0,1800,1],['Heading size','eventHeadSize',10,100,1],['Heading spacing','eventHeadLetter',0,10,1],['Items X','eventX',0,1800,1],['Width','eventW',100,1200,1],['Font size','eventSize',10,100,1],['Line height','eventLine',10,100,1],['Letter spacing','eventLetter',-2,10,0.5],['Item gap','eventGap',0,100,1],['Bar width','eventBarW',2,30,1],['Bar height','eventBarH',10,80,1],['Text X','eventTextX',0,1800,1]].forEach(args=>grid.append(makeNumber(...args,cfg))); root.append(grid); } }
 function ensureIconArrays(){ state.actionIcons=(state.actionIcons||[]).slice(0,state.actions.length); while(state.actionIcons.length<state.actions.length) state.actionIcons.push(matchIcon(state.actions[state.actionIcons.length]||'')); state.eventIcons=(state.eventIcons||[]).slice(0,state.events.length); while(state.eventIcons.length<state.events.length) state.eventIcons.push('bar'); if(iconManager.itemIndex>=currentItems().length) iconManager.itemIndex=Math.max(0,currentItems().length-1); }
 function currentItems(){ return iconManager.target==='actions'?state.actions:state.events; }
 function currentIcons(){ return iconManager.target==='actions'?state.actionIcons:state.eventIcons; }
 function iconPreviewSvg(key){ if(key==='bar') return `<svg viewBox="0 0 24 24"><rect x="10" y="3" width="4" height="18" fill="#0A8E3D" rx="1.5"/></svg>`; const d=iconPaths[key]||iconPaths.target; return `<svg viewBox="0 0 24 24" fill="none" stroke="#0B3B9E" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"></path></svg>`; }
 function refreshIconManager(){ if(!$('iconTargetSel')) return; ensureIconArrays(); $('iconTargetSel').value=iconManager.target; const itemSel=$('iconItemSel'); itemSel.innerHTML=''; currentItems().forEach((txt,i)=>{ const op=document.createElement('option'); op.value=i; op.textContent=`${i+1}. ${txt||'ITEM '+(i+1)}`.slice(0,72); itemSel.append(op); }); itemSel.value=String(iconManager.itemIndex); const catSel=$('iconCategorySel'); if(!catSel.options.length){ Object.keys(iconCategories).forEach(cat=>{ const op=document.createElement('option'); op.value=cat; op.textContent=cat; catSel.append(op);}); } catSel.value=iconManager.category; const currentKey=currentIcons()[iconManager.itemIndex]||''; const grid=$('iconGrid'); grid.innerHTML=''; (iconCategories[iconManager.category]||[]).forEach(key=>{ const btn=document.createElement('button'); btn.className='iconBtn'+(currentKey===key?' active':''); btn.innerHTML=iconPreviewSvg(key)+`<div class="iconLabel">${iconLabels[key]||key}</div>`; btn.onclick=()=>{ if(!currentItems().length)return;currentIcons()[iconManager.itemIndex]=key; refreshIconManager(); draw(); }; grid.append(btn); }); }
-function applyContent(){ state.month=($('monthText').value||'').trim().toUpperCase(); state.actions=parseActionList($('actionList').value); state.events=parseActionList($('eventList').value); ensureIconArrays(); refreshIconManager(); renderRowEditors(); $('status').textContent='Đã cập nhật nội dung. UPCOMING EVENT tự follow KEY ACTION với khoảng cách 30px.'; draw(); }
-function resetDemo(){ state.month='JANUARY'; state.actions=["FIRST HALF ANNUAL MEETING FY26-27","C-SUITE","YEAR END PARTY 2026","CRUSHING SEASON’S INTERNAL CAMPAIGN"]; state.events=["CSR","INNOVATION CONTEST","TET HOLIDAY"]; state.actionIcons=['meeting','people','gift','harvest']; state.eventIcons=['bar','bar','bar']; $('monthText').value=state.month; $('actionList').value=state.actions.join('\n'); $('eventList').value=state.events.join('\n'); state.monthCfg={x:397,y:231,size:33,letter:3,w:400,arrowGap:25,keyGap:20}; state.actionsCfg={x:107,y:296,w:1020,size:32,line:38,itemGap:29,letter:0,iconSize:50,iconGap:21}; state.fixed={keyX:106,keyY:231,keySize:33,keyLetter:4,arrowX:351,arrowY:231,arrowSize:33,eventHeadX:106,eventHeadY:828,eventHeadSize:33,eventHeadLetter:4,eventX:115,eventY:895,eventW:700,eventSize:29,eventLine:32,eventGap:22,eventBarW:10,eventBarH:28,eventTextX:142,eventLetter:0}; ensureIconArrays(); refreshIconManager(); renderRowEditors(); $('status').textContent='Đã reset. UPCOMING EVENT sẽ tự nằm dưới KEY ACTION cách 30px.'; renderProps(); draw(); }
+function applyContent(){ state.month=($('monthText').value||'').trim().toUpperCase(); state.actions=parseActionList($('actionList').value); state.events=parseActionList($('eventList').value); ensureIconArrays(); refreshIconManager(); renderRowEditors(); $('status').textContent='Đã cập nhật nội dung.'; draw(); }
+function resetDemo(){ delete state.upcomingY; state.month='JANUARY'; state.actions=["FIRST HALF ANNUAL MEETING FY26-27","C-SUITE","YEAR END PARTY 2026","CRUSHING SEASON’S INTERNAL CAMPAIGN"]; state.events=["CSR","INNOVATION CONTEST","TET HOLIDAY"]; state.actionIcons=['meeting','people','gift','harvest']; state.eventIcons=['bar','bar','bar']; $('monthText').value=state.month; $('actionList').value=state.actions.join('\n'); $('eventList').value=state.events.join('\n'); state.monthCfg={x:397,y:231,size:33,letter:3,w:400,arrowGap:25,keyGap:20}; state.actionsCfg={x:107,y:296,w:1020,size:32,line:38,itemGap:29,letter:0,iconSize:50,iconGap:21}; state.fixed={keyX:106,keyY:231,keySize:33,keyLetter:4,arrowX:351,arrowY:231,arrowSize:33,eventHeadX:106,eventHeadY:828,eventHeadSize:33,eventHeadLetter:4,eventX:115,eventY:895,eventW:700,eventSize:29,eventLine:32,eventGap:22,eventBarW:10,eventBarH:28,eventTextX:142,eventLetter:0}; ensureIconArrays(); refreshIconManager(); renderRowEditors(); $('status').textContent='Đã reset. UPCOMING EVENT sẽ tự nằm dưới KEY ACTION cách 30px.'; renderProps(); draw(); }
 function pointIn(b,x,y){ return b && x>=b.x-12 && x<=b.x+b.w+12 && y>=b.y-12 && y<=b.y+b.h+12; }
 function canvasPos(e){ const r=cv.getBoundingClientRect(); return {x:(e.clientX-r.left)*cv.width/r.width, y:(e.clientY-r.top)*cv.height/r.height}; }
 let pendingHit=null;
-cv.addEventListener('pointerdown', e=>{ const p=canvasPos(e); pendingHit=null; for(const row of hitRows){if(exactHit(row.icon,p)){pendingHit={row,kind:'icon',p};break;}if(exactHit(row.text,p)){pendingHit={row,kind:'text',p};break;}} if(pointIn(bounds.month,p.x,p.y)) select('month'); else if(pointIn(bounds.actions,p.x,p.y)||pointIn(bounds.events,p.x,p.y)) select('actions'); const b=selected==='actions'?{x:Math.min(bounds.actions.x,bounds.events?bounds.events.x:bounds.actions.x),y:bounds.actions.y,w:Math.max(bounds.actions.w,bounds.events?bounds.events.w:0),h:((bounds.events?bounds.events.y+bounds.events.h:bounds.actions.y+bounds.actions.h)-bounds.actions.y)}:bounds[selected]; if(pointIn(b,p.x,p.y)){ dragging=true; dragStart=p; startState=JSON.parse(JSON.stringify(state)); cv.setPointerCapture(e.pointerId); } });
-cv.addEventListener('pointermove', e=>{if(pendingHit){const q=canvasPos(e);if(Math.hypot(q.x-pendingHit.p.x,q.y-pendingHit.p.y)<12)return;pendingHit=null;}if(!dragging)return;const p=canvasPos(e);const dy=Math.round(p.y-dragStart.y);const d=Math.max(-startState.fixed.keyY,Math.min(950-startState.fixed.keyY,dy));state.fixed.keyY=startState.fixed.keyY+d;state.monthCfg.y=startState.monthCfg.y+d;state.actionsCfg.y=startState.actionsCfg.y+d;draw();renderProps();});
-cv.addEventListener('pointerup', ()=>{dragging=false;if(pendingHit){const {row,kind}=pendingHit;pendingHit=null;if(kind==='icon')openIcon(row.group,row.idx);else openText(row.group,row.idx);}}); cv.addEventListener('pointercancel',()=>{dragging=false;pendingHit=null}); cv.addEventListener('pointerleave', ()=>{if(!dragging)pendingHit=null;});
+
+function eventLimit(){
+  return Math.max(0,cv.height-Math.ceil(bounds.events?.h||100)-10);
+}
+function syncPosition(){
+  const note=$('positionHint');
+  if(!note)return;
+  const auto=state.upcomingY==null;
+  note.textContent=auto?'Upcoming tự động nằm dưới Key Action 30 px. Kéo Upcoming để đặt riêng.':'Upcoming đã được đặt riêng. Kéo tiêu đề để di chuyển cả cụm.';
+  if(selected!=='events')return;
+  $('autoUpcoming').disabled=auto;
+  for(const el of $('props').firstChild.querySelectorAll('input')){
+    el.max=eventLimit();
+    if(document.activeElement!==el||el.type==='range')el.value=state.fixed.eventHeadY;
+  }
+}
+let dragId=null;
+cv.addEventListener('pointerdown',e=>{
+  if(dragging||e.button!==0)return;
+  const p=canvasPos(e);pendingHit=null;
+  const group=['events','actions','month'].find(k=>pointIn(bounds[k],p.x,p.y));
+  if(!group)return;
+  for(const row of hitRows.filter(r=>r.group===group)){
+    if(exactHit(row.icon,p)){pendingHit={row,kind:'icon',p};break}
+    if(exactHit(row.text,p)){pendingHit={row,kind:'text',p};break}
+  }
+  select(group);dragging=true;dragId=e.pointerId;dragStart=p;
+  startState=structuredClone(state);cv.setPointerCapture(dragId);
+});
+cv.addEventListener('pointermove',e=>{
+  if(!dragging||e.pointerId!==dragId)return;
+  const p=canvasPos(e),dy=Math.round(p.y-dragStart.y);
+  if(pendingHit&&Math.hypot(p.x-dragStart.x,dy)<10)return;
+  pendingHit=null;
+  if(selected==='events'){
+    if(!dy&&state.upcomingY===startState.upcomingY)return;
+    state.upcomingY=Math.max(0,Math.min(eventLimit(),startState.fixed.eventHeadY+dy));
+  }else{
+    const d=Math.max(-startState.fixed.keyY,Math.min(950-startState.fixed.keyY,dy));
+    state.fixed.keyY=startState.fixed.keyY+d;state.monthCfg.y=startState.monthCfg.y+d;state.actionsCfg.y=startState.actionsCfg.y+d;
+  }
+  draw();
+});
+function endDrag(e){
+  if(!dragging||e.pointerId!==dragId)return;
+  dragging=false;dragId=null;
+  const hit=pendingHit;pendingHit=null;
+  if(e.type==='pointercancel')state=startState;
+  draw();renderProps();
+  if(hit&&e.type==='pointerup'){
+    if(hit.kind==='icon')openIcon(hit.row.group,hit.row.idx);else openText(hit.row.group,hit.row.idx);
+  }
+}
+for(const type of ['pointerup','pointercancel','lostpointercapture'])cv.addEventListener(type,endDrag);
 function exportImage(type='png'){ const link=document.createElement('a'); link.download=`agris-move-${(state.month||'month').toLowerCase()}.${type==='png'?'png':'jpg'}`; const old=selected;selected=null;draw();link.href=cv.toDataURL(type==='png'?'image/png':'image/jpeg', .96);selected=old;draw();link.click(); }
-$('monthText').onchange=()=>{state.month=$('monthText').value;draw()}; $('currentMonth').onclick=()=>{$('monthText').value=months[new Date().getMonth()];state.month=$('monthText').value;draw()}; $('actionList').onchange=applyContent;$('eventList').onchange=applyContent;$('applyContent').onclick=applyContent; $('resetDemo').onclick=resetDemo; $('selActions').onclick=()=>select('actions'); $('selMonth').onclick=()=>select('month'); $('selEvents').onclick=()=>{ $('status').textContent='UPCOMING EVENT đang tự bám dưới KEY ACTION với khoảng cách 30px.'; select('actions'); }; $('exportPng').onclick=()=>exportImage('png'); $('exportJpg').onclick=()=>exportImage('jpg');
+$('monthText').onchange=()=>{state.month=$('monthText').value;draw()}; $('currentMonth').onclick=()=>{$('monthText').value=months[new Date().getMonth()];state.month=$('monthText').value;draw()}; $('actionList').onchange=applyContent;$('eventList').onchange=applyContent;$('applyContent').onclick=applyContent; $('resetDemo').onclick=resetDemo; $('selActions').onclick=()=>select('actions'); $('selMonth').onclick=()=>select('month'); $('selEvents').onclick=()=>select('events'); $('exportPng').onclick=()=>exportImage('png'); $('exportJpg').onclick=()=>exportImage('jpg');
 if($('iconTargetSel')) $('iconTargetSel').onchange=e=>{ iconManager.target=e.target.value; iconManager.itemIndex=0; if(iconManager.target==='events' && iconManager.category==='Agriculture') iconManager.category='Simple markers'; refreshIconManager(); };
 if($('iconItemSel')) $('iconItemSel').onchange=e=>{ iconManager.itemIndex=+e.target.value; refreshIconManager(); };
 if($('iconCategorySel')) $('iconCategorySel').onchange=e=>{ iconManager.category=e.target.value; refreshIconManager(); };
